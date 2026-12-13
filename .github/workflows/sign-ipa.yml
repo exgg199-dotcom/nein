@@ -1,4 +1,4 @@
-name: IPA İmzala
+name: IPA İmzala ve Kurulum Sitesi Oluştur
 
 on:
   push:
@@ -15,9 +15,17 @@ on:
         description: 'Yeni Bundle ID (isteğe bağlı)'
         required: false
 
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
 jobs:
-  sign:
+  sign-and-deploy:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Gerekli paketleri kur ve zsign derle
         run: |
@@ -51,9 +59,96 @@ jobs:
           fi
           zsign "${ARGS[@]}" input.ipa
 
-      - name: İmzalı IPA dosyasını yükle
-        uses: actions/upload-artifact@v4
+      - name: İmzalı IPA dosyasını Release olarak yayınla
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create latest signed.ipa --repo "${{ github.repository }}" --title "Son İmzalı IPA" --notes "Otomatik imzalandı" || \
+          gh release upload latest signed.ipa --repo "${{ github.repository }}" --clobber
+
+      - name: GitHub Pages yapılandır
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: manifest.plist ve kurulum sayfasını oluştur
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p site
+          python3 - << 'EOF'
+          import os, re, zipfile, plistlib, html
+
+          base_url = os.environ["BASE_URL"].rstrip("/")
+          repo = os.environ["REPO"]
+          ipa_url = f"https://github.com/{repo}/releases/download/latest/signed.ipa"
+
+          with zipfile.ZipFile("signed.ipa", "r") as z:
+              info_path = next(n for n in z.namelist() if re.match(r"^Payload/[^/]+\.app/Info\.plist$", n))
+              info = plistlib.loads(z.read(info_path))
+
+          bundle_id = info.get("CFBundleIdentifier", "com.signed.app")
+          version = str(info.get("CFBundleShortVersionString") or info.get("CFBundleVersion") or "1.0")
+          title = info.get("CFBundleDisplayName") or info.get("CFBundleName") or "İmzalı Uygulama"
+
+          manifest = {
+              "items": [{
+                  "assets": [{"kind": "software-package", "url": ipa_url}],
+                  "metadata": {
+                      "bundle-identifier": bundle_id,
+                      "bundle-version": version,
+                      "kind": "software",
+                      "title": title,
+                  },
+              }]
+          }
+
+          with open("site/manifest.plist", "wb") as f:
+              plistlib.dump(manifest, f)
+
+          itms_url = f"itms-services://?action=download-manifest&url={base_url}/manifest.plist"
+          safe_title = html.escape(title)
+          safe_id = html.escape(bundle_id)
+          safe_ver = html.escape(version)
+
+          page = f"""<!DOCTYPE html>
+          <html lang="tr">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>{safe_title} - Kurulum</title>
+            <style>
+              body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+                      background:#0b0f19; color:#fff; font-family:-apple-system,BlinkMacSystemFont,sans-serif; padding:20px; }}
+              .card {{ background:#151c2c; border:1px solid #26314a; border-radius:20px; padding:28px;
+                       max-width:360px; width:100%; text-align:center; }}
+              h1 {{ font-size:22px; margin:0 0 8px; }}
+              p {{ color:#94a3b8; font-size:13px; margin:4px 0; word-break:break-all; }}
+              .btn {{ display:block; margin-top:22px; padding:14px; border-radius:14px; background:#2563eb;
+                      color:#fff; text-decoration:none; font-weight:600; font-size:16px; }}
+              .sub {{ display:block; margin-top:12px; color:#60a5fa; text-decoration:none; font-size:13px; }}
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <h1>{safe_title}</h1>
+              <p>Sürüm: {safe_ver}</p>
+              <p>{safe_id}</p>
+              <a class="btn" href="{itms_url}">iPhone'a Kur</a>
+              <a class="sub" href="{ipa_url}">IPA Dosyasını İndir</a>
+            </div>
+          </body>
+          </html>"""
+
+          with open("site/index.html", "w", encoding="utf-8") as f:
+              f.write(page)
+          EOF
+
+      - name: Siteyi yükle
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: signed-ipa
-          path: signed.ipa
-          retention-days: 7
+          path: site
+
+      - name: GitHub Pages'te yayınla
+        id: deployment
+        uses: actions/deploy-pages@v4
