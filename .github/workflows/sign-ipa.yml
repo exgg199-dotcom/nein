@@ -1,11 +1,13 @@
 name: IPA İmzala
 
 on:
+  push:
   workflow_dispatch:
     inputs:
       ipa_url:
         description: 'İmzalanacak IPA dosyasının doğrudan indirme linki (HTTPS)'
         required: true
+        default: 'https://dnull.xyz/latest_bs_i'
       app_name:
         description: 'Yeni Uygulama Adı (isteğe bağlı)'
         required: false
@@ -30,10 +32,11 @@ jobs:
         env:
           P12_BASE64: ${{ secrets.P12_BASE64 }}
           PROV_BASE64: ${{ secrets.PROV_BASE64 }}
+          IPA_URL: ${{ inputs.ipa_url || 'https://dnull.xyz/latest_bs_i' }}
         run: |
           echo "$P12_BASE64" | tr -d '\n\r ' | base64 -d > cert.p12
           echo "$PROV_BASE64" | tr -d '\n\r ' | base64 -d > profile.mobileprovision
-          curl -L -o input.ipa "${{ inputs.ipa_url }}"
+          curl -L -o input.ipa "$IPA_URL"
 
       - name: IPA dosyasını imzala
         env:
